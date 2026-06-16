@@ -1,0 +1,437 @@
+// ASCEND Prisma schema
+// Datasource uses a pooled URL for the app and a direct URL for migrations.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  STUDENT
+  MODERATOR
+  ADMIN
+  SUPERADMIN
+}
+
+enum OpportunityType {
+  INTERNSHIP
+  HACKATHON
+  CERTIFICATION
+}
+
+enum ContentStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PUBLISHED
+  ARCHIVED
+}
+
+// Generic content-type discriminator for the shared moderation + reporting
+// system. Reserved values keep the system forward-compatible with future
+// content types without further moderation code changes.
+enum ContentType {
+  OPPORTUNITY
+  NOTE
+  PYQ
+  SENIOR_EXPERIENCE
+  RECRUITER_POST
+  COMPANY_POST
+  PLACEMENT_EXPERIENCE
+  CAMPUS_EVENT
+  SCHOLARSHIP
+}
+
+enum ExperienceOutcome {
+  OFFER
+  REJECTED
+  PENDING
+  WITHDRAWN
+}
+
+enum ReportReason {
+  SPAM
+  COPYRIGHT_VIOLATION
+  INCORRECT_INFORMATION
+  OFFENSIVE_CONTENT
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+enum NotificationType {
+  INTERNSHIP_DEADLINE
+  HACKATHON_DEADLINE
+  NEW_NOTES
+  NEW_PYQS
+  NEW_EXPERIENCES
+  ADMIN_ANNOUNCEMENT
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+}
+
+enum NotificationEventType {
+  NOTIFICATION_SENT
+  NOTIFICATION_OPENED
+  EMAIL_SENT
+  EMAIL_DELIVERED
+  EMAIL_FAILED
+}
+
+enum DeadLetterStatus {
+  OPEN
+  RESOLVED
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  role          Role      @default(STUDENT)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts Account[]
+  sessions Session[]
+  profile  Profile?
+
+  createdOpportunities Opportunity[]      @relation("OpportunityCreatedBy")
+  uploadedNotes        Note[]             @relation("NoteUploadedBy")
+  uploadedPyqs         PYQ[]              @relation("PyqUploadedBy")
+  savedOpportunities   SavedOpportunity[]
+  auditLogs            AuditLog[]         @relation("AuditActor")
+
+  seniorExperiences      SeniorExperience[]         @relation("ExperienceAuthor")
+  experienceLikes        ExperienceLike[]
+  experienceBookmarks    ExperienceBookmark[]
+  contentReports         ContentReport[]            @relation("ReportReporter")
+  resolvedReports        ContentReport[]            @relation("ReportResolver")
+  statusTransitions      ContentStatusHistory[]     @relation("StatusActor")
+
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
+  notificationEvents     NotificationEvent[]
+
+  @@index([role])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String           @db.Text
+  data      Json?
+  dedupeKey String
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Idempotency: one notification per (user, type, dedupeKey).
+  @@unique([userId, type, dedupeKey])
+  // Unread feed, newest first.
+  @@index([userId, readAt, createdAt])
+}
+
+model NotificationPreference {
+  id     String @id @default(cuid())
+  userId String @unique
+
+  internshipDeadlineInApp Boolean @default(true)
+  internshipDeadlineEmail Boolean @default(true)
+  hackathonDeadlineInApp  Boolean @default(true)
+  hackathonDeadlineEmail  Boolean @default(true)
+  newNotesInApp           Boolean @default(true)
+  newNotesEmail           Boolean @default(false)
+  newPyqsInApp            Boolean @default(true)
+  newPyqsEmail            Boolean @default(false)
+  newExperiencesInApp     Boolean @default(true)
+  newExperiencesEmail     Boolean @default(false)
+  adminAnnouncementInApp  Boolean @default(true)
+  adminAnnouncementEmail  Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model NotificationEvent {
+  id               String                @id @default(cuid())
+  type             NotificationEventType
+  userId           String
+  notificationType String
+  notificationId   String?
+  metadata         Json?
+  createdAt        DateTime              @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([type, createdAt])
+  @@index([userId, createdAt])
+}
+
+model DeadLetterJob {
+  id         String           @id @default(cuid())
+  jobType    String
+  payload    Json
+  error      String           @db.Text
+  messageId  String?
+  status     DeadLetterStatus @default(OPEN)
+  createdAt  DateTime         @default(now())
+
+  @@index([status, createdAt])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Profile {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  name      String
+  email     String
+  year      Int
+  branch    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Opportunity {
+  id           String          @id @default(cuid())
+  title        String
+  description  String          @db.Text
+  type         OpportunityType
+  organization String
+  applyLink    String
+  deadline     DateTime
+  status       ContentStatus   @default(DRAFT)
+  createdById  String
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  createdBy User               @relation("OpportunityCreatedBy", fields: [createdById], references: [id])
+  savedBy   SavedOpportunity[]
+
+  @@index([type, deadline])
+  @@index([status, createdAt])
+  @@index([createdById])
+}
+
+model Note {
+  id           String        @id @default(cuid())
+  title        String
+  branch       String
+  year         Int
+  subject      String
+  pdfUrl       String
+  pdfPublicId  String
+  fileSize     Int
+  mimeType     String
+  status       ContentStatus @default(DRAFT)
+  uploadedById String
+  uploadedAt   DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  uploadedBy User @relation("NoteUploadedBy", fields: [uploadedById], references: [id])
+
+  @@index([branch, year, subject])
+  @@index([status, uploadedAt])
+  @@index([uploadedById])
+}
+
+model PYQ {
+  id           String        @id @default(cuid())
+  title        String
+  branch       String
+  year         Int
+  subject      String
+  pdfUrl       String
+  pdfPublicId  String
+  fileSize     Int
+  mimeType     String
+  status       ContentStatus @default(DRAFT)
+  uploadedById String
+  uploadedAt   DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  uploadedBy User @relation("PyqUploadedBy", fields: [uploadedById], references: [id])
+
+  @@index([branch, year, subject])
+  @@index([status, uploadedAt])
+  @@index([uploadedById])
+}
+
+model SavedOpportunity {
+  id            String   @id @default(cuid())
+  userId        String
+  opportunityId String
+  createdAt     DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, opportunityId])
+  @@index([userId])
+}
+
+model SeniorExperience {
+  id                  String            @id @default(cuid())
+  company             String
+  role                String
+  interviewRounds     Int
+  questionsAsked      String            @db.Text
+  preparationStrategy String            @db.Text
+  tips                String            @db.Text
+  outcome             ExperienceOutcome
+  status              ContentStatus     @default(DRAFT)
+  authorId            String
+  likesCount          Int               @default(0)
+  reportsCount        Int               @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  author    User                 @relation("ExperienceAuthor", fields: [authorId], references: [id])
+  likes     ExperienceLike[]
+  bookmarks ExperienceBookmark[]
+
+  @@index([status, createdAt])
+  @@index([company])
+  @@index([authorId])
+}
+
+model ExperienceLike {
+  id           String   @id @default(cuid())
+  userId       String
+  experienceId String
+  createdAt    DateTime @default(now())
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  experience SeniorExperience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, experienceId])
+  @@index([experienceId])
+}
+
+model ExperienceBookmark {
+  id           String   @id @default(cuid())
+  userId       String
+  experienceId String
+  createdAt    DateTime @default(now())
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  experience SeniorExperience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, experienceId])
+  @@index([experienceId])
+}
+
+// Generic moderation report keyed by (contentType, contentId) so it works for
+// every current and future content type without schema changes.
+model ContentReport {
+  id          String       @id @default(cuid())
+  contentType ContentType
+  contentId   String
+  reporterId  String
+  reason      ReportReason
+  details     String?      @db.Text
+  status      ReportStatus @default(OPEN)
+  resolvedById String?
+  resolvedAt  DateTime?
+  createdAt   DateTime     @default(now())
+
+  reporter   User  @relation("ReportReporter", fields: [reporterId], references: [id])
+  resolvedBy User? @relation("ReportResolver", fields: [resolvedById], references: [id])
+
+  @@unique([contentType, contentId, reporterId])
+  @@index([status, createdAt])
+  @@index([contentType, contentId])
+}
+
+// Per-content transition log. Captures every status change with the actor,
+// the previous + new status, and an optional rejection reason.
+model ContentStatusHistory {
+  id             String        @id @default(cuid())
+  contentType    ContentType
+  contentId      String
+  actorId        String
+  previousStatus ContentStatus
+  newStatus      ContentStatus
+  reason         String?       @db.Text
+  createdAt      DateTime      @default(now())
+
+  actor User @relation("StatusActor", fields: [actorId], references: [id])
+
+  @@index([contentType, contentId, createdAt])
+}
+
+model AuditLog {
+  id             String         @id @default(cuid())
+  actorId        String
+  action         String
+  targetType     String
+  targetId       String
+  previousStatus ContentStatus?
+  newStatus      ContentStatus?
+  metadata       Json?
+  createdAt      DateTime       @default(now())
+
+  actor User @relation("AuditActor", fields: [actorId], references: [id])
+
+  @@index([actorId])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
